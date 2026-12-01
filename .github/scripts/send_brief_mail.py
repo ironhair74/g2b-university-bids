@@ -19,6 +19,7 @@ from __future__ import annotations
 import os
 import re
 import smtplib
+import socket
 import ssl
 import sys
 from email.message import EmailMessage
@@ -84,6 +85,70 @@ def build(md: Path, csv: Path | None, sender: str, to: list[str]) -> EmailMessag
     return msg
 
 
+def mask(user: str) -> str:
+    """로그에 남길 계정 표기: 앞 3글자만 보여 준다."""
+    local, _, domain = user.partition("@")
+    shown = local[:3] + "*" * max(len(local) - 3, 0)
+    return f"{shown}@{domain}" if domain else shown
+
+
+def hint_for(err: Exception, host: str, port: int) -> list[str]:
+    """오류 종류별로 사람이 확인할 것을 돌려준다."""
+    naver = "naver" in host
+    gmail = "gmail" in host
+    if isinstance(err, smtplib.SMTPAuthenticationError):
+        lines = [f"SMTP 로그인 거부 ({err.smtp_code}): 아이디·비밀번호를 메일 서버가 받아들이지 않았습니다."]
+        if naver:
+            lines += [
+                "1) 네이버 메일 > 환경설정 > POP3/IMAP 설정 > 'IMAP/SMTP 사용'을 '사용함'으로 저장했는지",
+                "2) 2단계 인증을 쓰면 로그인 비밀번호가 아니라 '애플리케이션 비밀번호'를 넣었는지 "
+                "(내정보 > 보안설정 > 2단계 인증 > 애플리케이션 비밀번호 관리)",
+                "3) '해외 로그인 차단'이 켜져 있지 않은지 (GitHub Actions 서버는 해외에 있음)",
+            ]
+        elif gmail:
+            lines += [
+                "1) Google 계정에 2단계 인증을 켜고 '앱 비밀번호'(16자리)를 만들어 넣었는지",
+                "2) 일반 로그인 비밀번호는 SMTP에 쓸 수 없습니다",
+            ]
+        else:
+            lines += ["1) 메일 서비스에서 SMTP 사용이 켜져 있는지, 앱 비밀번호가 필요한지 확인하세요"]
+        lines += ["→ 고친 비밀번호는 저장소 Settings > Secrets and variables > Actions 의 MAIL_PASSWORD 에 넣고 "
+                  "Actions 탭에서 'Run workflow'로 다시 실행하세요."]
+        return lines
+    if isinstance(err, smtplib.SMTPRecipientsRefused):
+        return ["받는 주소를 서버가 거부했습니다. Secret MAIL_TO 의 주소(쉼표 구분)를 확인하세요."]
+    if isinstance(err, smtplib.SMTPSenderRefused):
+        return ["보내는 주소를 서버가 거부했습니다. MAIL_USERNAME 이 실제 로그인 계정과 같은지 확인하세요."]
+    if isinstance(err, socket.gaierror):
+        return [f"메일 서버 주소 '{host}'를 찾지 못했습니다. Secret SMTP_HOST 오타를 확인하세요 (비우면 smtp.naver.com)."]
+    if isinstance(err, (ssl.SSLError, smtplib.SMTPServerDisconnected)):
+        return [f"{host}:{port} 와 보안 연결이 끊겼습니다. 465는 SSL, 587은 STARTTLS 입니다. "
+                "SMTP_PORT 가 서버 방식과 맞는지 확인하세요."]
+    if isinstance(err, (TimeoutError, ConnectionError, OSError)):
+        return [f"{host}:{port} 에 접속하지 못했습니다(시간 초과·연결 거부). 서버 주소·포트를 확인하고, "
+                "일시 장애일 수 있으니 잠시 뒤 다시 실행해 보세요."]
+    return ["예상하지 못한 오류입니다. 아래 원문 메시지를 확인하세요."]
+
+
+def report_failure(err: Exception, host: str, port: int, user: str, to: list[str]) -> None:
+    """오류 원인과 확인할 것을 로그(::error::)와 실행 요약(Summary)에 남긴다. 비밀번호는 쓰지 않는다."""
+    hints = hint_for(err, host, port)
+    detail = f"{type(err).__name__}: {err}"
+    ctx = f"서버 {host}:{port} · 계정 {mask(user)} · 받는 사람 {len(to)}명"
+    print(f"::error title=브리프 메일 발송 실패::{hints[0]} ({ctx})")
+    for h in hints[1:]:
+        print(f"  {h}")
+    print(f"  원문: {detail}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write("\n\n## ⚠️ 메일 발송 실패\n\n"
+                    f"브리프는 만들어져 `reports/`에 저장됐지만 메일은 나가지 않았습니다.\n\n"
+                    f"- {ctx}\n- **{hints[0]}**\n"
+                    + "".join(f"- {h}\n" for h in hints[1:])
+                    + f"\n원문: `{detail}`\n")
+
+
 def main() -> int:
     folder = Path(sys.argv[1] if len(sys.argv) > 1 else "reports")
     dry = sys.argv[3] if len(sys.argv) > 3 and sys.argv[2] == "--dry-run" else None
@@ -107,15 +172,19 @@ def main() -> int:
         return 0
 
     ctx = ssl.create_default_context()
-    if port == 465:
-        with smtplib.SMTP_SSL(host, port, context=ctx, timeout=30) as s:
-            s.login(user, pw)
-            s.send_message(msg)
-    else:
-        with smtplib.SMTP(host, port, timeout=30) as s:
-            s.starttls(context=ctx)
-            s.login(user, pw)
-            s.send_message(msg)
+    try:
+        if port == 465:
+            with smtplib.SMTP_SSL(host, port, context=ctx, timeout=30) as s:
+                s.login(user, pw)
+                s.send_message(msg)
+        else:
+            with smtplib.SMTP(host, port, timeout=30) as s:
+                s.starttls(context=ctx)
+                s.login(user, pw)
+                s.send_message(msg)
+    except (smtplib.SMTPException, OSError) as e:   # OSError: 시간 초과·연결 거부·DNS·SSL
+        report_failure(e, host, port, user, to)
+        return 1
     print(f"메일 발송 완료 → {len(to)}명 ({msg['Subject']})")
     return 0
 
