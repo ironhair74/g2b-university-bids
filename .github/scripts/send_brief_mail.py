@@ -6,11 +6,14 @@
 첨부: 같은 날짜의 .csv
 
 환경변수 (모두 저장소 Secret으로 등록)
-  MAIL_USERNAME  보내는 계정 (네이버면 아이디 또는 아이디@naver.com)
-  MAIL_PASSWORD  메일 비밀번호 또는 앱 비밀번호
+  MAIL_USERNAME  보내는 계정 전체 주소 (예: 아이디@gmail.com)
+  MAIL_PASSWORD  Gmail이면 '앱 비밀번호' 16자리 (공백은 자동 제거)
   MAIL_TO        받는 주소, 여러 명이면 쉼표로 구분 (없으면 보내는 계정으로)
-  SMTP_HOST      기본 smtp.naver.com (Gmail이면 smtp.gmail.com)
+  SMTP_HOST      비우면 보내는 주소로 정함: @gmail.com → smtp.gmail.com, @naver.com → smtp.naver.com
   SMTP_PORT      기본 465 (SSL)
+
+메일 본문은 Gmail이 102KB를 넘으면 잘라 보이므로, 표가 길면 앞부분만 넣고
+나머지는 저장소의 브리프 파일 링크로 안내한다 (MAX_TABLE_ROWS).
 
 사용: python send_brief_mail.py reports [--dry-run out.eml]
 """
@@ -43,6 +46,41 @@ STYLE = """
 </style>"""
 
 
+MAX_TABLE_ROWS = 30          # 메일 본문의 표 한 개당 최대 행 수 (전체는 저장소 파일에)
+SMTP_BY_DOMAIN = {"gmail.com": "smtp.gmail.com", "googlemail.com": "smtp.gmail.com",
+                  "naver.com": "smtp.naver.com"}
+
+
+def shorten_tables(text: str, link: str | None) -> tuple[str, int]:
+    """마크다운 표가 MAX_TABLE_ROWS 행보다 길면 잘라내고 '외 N건' 줄을 붙인다.
+    돌려주는 값: (본문, 잘라낸 행 수 합계)"""
+    out, rows, cut_total = [], [], 0
+
+    def flush():
+        nonlocal cut_total
+        if not rows:
+            return
+        head, body = rows[:2], rows[2:]          # 머리글 + 구분선
+        if len(body) > MAX_TABLE_ROWS:
+            cut = len(body) - MAX_TABLE_ROWS
+            cut_total += cut
+            out.extend(head + body[:MAX_TABLE_ROWS])
+            more = f"[전체 브리프]({link})" if link else "저장소 브리프 파일"
+            out.extend(["", f"*… 외 {cut}건은 {more}에서 볼 수 있습니다.*"])
+        else:
+            out.extend(rows)
+        rows.clear()
+
+    for line in text.splitlines():
+        if line.lstrip().startswith("|"):
+            rows.append(line)
+        else:
+            flush()
+            out.append(line)
+    flush()
+    return "\n".join(out) + "\n", cut_total
+
+
 def latest(folder: Path) -> tuple[Path, Path | None]:
     mds = sorted(folder.glob("univ_bids_*.md"))
     if not mds:
@@ -63,11 +101,13 @@ def subject_of(md_text: str, md: Path) -> str:
 
 def build(md: Path, csv: Path | None, sender: str, to: list[str]) -> EmailMessage:
     text = md.read_text(encoding="utf-8")
+    repo = os.environ.get("GITHUB_REPOSITORY")
+    link = f"https://github.com/{repo}/blob/main/reports/{md.name}" if repo else None
+    text, _ = shorten_tables(text, link)
     if markdown:
         body = markdown.markdown(text, extensions=["tables"])
     else:
         body = "<pre>" + text.replace("&", "&amp;").replace("<", "&lt;") + "</pre>"
-    repo = os.environ.get("GITHUB_REPOSITORY")
     footer = (f"<p style='color:#656d76;font-size:12px;margin-top:24px'>"
               f"자동 발송: GitHub Actions · <a href='https://github.com/{repo}/tree/main/reports'>"
               f"지난 브리프 보기</a></p>") if repo else ""
@@ -155,9 +195,13 @@ def main() -> int:
 
     user = os.environ.get("MAIL_USERNAME", "").strip()
     pw = os.environ.get("MAIL_PASSWORD", "").strip()
-    host = os.environ.get("SMTP_HOST", "").strip() or "smtp.naver.com"
-    port = int(os.environ.get("SMTP_PORT", "").strip() or 465)
     sender = user if "@" in user else (f"{user}@naver.com" if user else "brief@example.com")
+    domain = sender.rsplit("@", 1)[-1].lower()
+    host = (os.environ.get("SMTP_HOST", "").strip()
+            or SMTP_BY_DOMAIN.get(domain, "smtp.naver.com"))
+    port = int(os.environ.get("SMTP_PORT", "").strip() or 465)
+    if "gmail" in host:
+        pw = pw.replace(" ", "")   # Gmail 앱 비밀번호는 'abcd efgh ijkl mnop'처럼 공백과 함께 보여 줌
     to = [t.strip() for t in (os.environ.get("MAIL_TO") or sender).split(",") if t.strip()]
 
     md, csv = latest(folder)
