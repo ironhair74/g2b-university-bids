@@ -60,6 +60,8 @@
 | `getOpengResultListInfoServc` (개찰결과 목록, 용역) | `inqryDiv=4`, `bidNtceNo` | `progrsDivCdNm`(개찰완료·유찰), `prtcptCnum`, `opengCorpInfo`(1순위 `업체^사업자번호^대표`), `opengDt`, `inptDt` |
 | `getOpengResultListInfoOpengCompt` (개찰완료 업체별) | `bidNtceNo`, `bidNtceOrd` (inqryDiv 없음) | `opengRank`, `prcbdrNm`, `prcbdrBizno`, `techEvlVal`(기술), `bidPrceEvlVal`(가격), `totalEvlAmtVal`(종합), `rmrk`(정상·협상평가부적격자), `bidprcDt` |
 
+- 가격 경쟁(적격심사 등)은 `techEvlVal`·`totalEvlAmtVal`이 비고, `bidprcAmt`(투찰금액)·`bidprcrt`(예정가격 대비 투찰률 %)로 순위가 정해진다. `rmrk`에 '낙찰하한선 미달'이 온다. `bidPrceEvlVal`은 이 경우 가격 점수가 아니므로 표에 쓰지 않는다.
+
 - 협상계약은 '개찰완료' 후 1순위와 협상 → 낙찰 확정까지 1~3주 걸리며, 그 사이 `getScsbidListSttusServc`는 0건이다.
 - 유찰은 낙찰 목록에 나오지 않고 개찰결과에만 `progrsDivCdNm=유찰`로 나온다.
 - 평가위원별·항목별 세부 점수는 API로 제공되지 않는다 (수요기관에 정보공개 요청).

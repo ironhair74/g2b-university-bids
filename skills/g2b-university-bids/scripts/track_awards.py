@@ -58,7 +58,8 @@ FIELDS = ["공고번호", "공고명", "수요기관", "등급", "구분", "예�
           "상태", "1순위업체", "낙찰업체", "낙찰금액(억원)", "낙찰률(%)", "예산대비(%)",
           "참가업체수", "개찰일시", "낙찰일자", "최초등록일", "확정일", "최종조회일", "링크"]
 BIDDER_FIELDS = ["공고번호", "차수", "재입찰번호", "공고명", "수요기관", "순위", "업체명",
-                 "사업자번호", "기술점수", "가격점수", "종합점수", "비고", "투찰일시", "기록일"]
+                 "사업자번호", "기술점수", "가격점수", "종합점수", "비고", "투찰일시", "기록일",
+                 "투찰금액(원)", "투찰률(%)"]   # 가격 경쟁(적격심사 등)은 금액·투찰률로 순위
 
 
 def kst_now() -> datetime:
@@ -245,9 +246,22 @@ def bidders_of(items: list[dict], row: dict, today: str) -> list[dict]:
             "기술점수": str(i.get("techEvlVal") or ""), "가격점수": str(i.get("bidPrceEvlVal") or ""),
             "종합점수": str(i.get("totalEvlAmtVal") or ""), "비고": str(i.get("rmrk") or ""),
             "투찰일시": str(i.get("bidprcDt") or ""), "기록일": today,
+            "투찰금액(원)": str(i.get("bidprcAmt") or "").strip(),
+            "투찰률(%)": str(i.get("bidprcrt") or "").strip(),
         })
     return sorted(out, key=lambda b: (b["순위"] == "", to_float(b["순위"]) or 999,
                                       -to_float(b["종합점수"])))
+
+
+def is_negotiated(rows: list[dict]) -> bool:
+    """기술점수가 하나라도 있으면 협상에 의한 계약(기술+가격), 없으면 가격 경쟁(적격심사 등)."""
+    return any(str(b.get("기술점수") or "").strip() for b in rows)
+
+
+def needs_backfill(rows: list[dict]) -> bool:
+    """가격 경쟁인데 투찰금액이 없는 옛 기록(2026-12-22 이전 형식)은 다시 받는다."""
+    return bool(rows) and not is_negotiated(rows) and \
+        not any(str(b.get("투찰금액(원)") or "").strip() for b in rows)
 
 
 def load_bidders(path: Path) -> list[dict]:
@@ -310,7 +324,10 @@ def refresh(tracking: dict[str, dict], key: str, fetch=lookup,
     now = kst_now()
     today = now.strftime("%Y-%m-%d")
     bidders = bidders if bidders is not None else []
-    have_scores = {b["공고번호"] for b in bidders}
+    by_no: dict[str, list] = {}
+    for b in bidders:
+        by_no.setdefault(b["공고번호"], []).append(b)
+    have_scores = {no for no, rs in by_no.items() if not needs_backfill(rs)}
     stats = {"조회": 0, "호출": 0, "신규낙찰": [], "신규개찰": [], "신규유찰": [],
              "확인불가": 0, "오류": None, "실패": 0}
     started = time.monotonic()
@@ -361,6 +378,7 @@ def refresh(tracking: dict[str, dict], key: str, fetch=lookup,
         stats["조회"] += 1
         if scores:
             new_rows = bidders_of(scores, row, today)
+            bidders[:] = [b for b in bidders if b["공고번호"] != row["공고번호"]]   # 옛 기록 교체
             bidders.extend(new_rows)
             have_scores.add(row["공고번호"])
             first = next((b for b in new_rows if b["순위"] == "1"), None)
@@ -385,15 +403,31 @@ def refresh(tracking: dict[str, dict], key: str, fetch=lookup,
 # ---- 리포트 ---------------------------------------------------------------------
 
 def score_table(no: str, bidders: list[dict]) -> list[str]:
+    """협상계약은 기술·가격·종합 점수, 가격 경쟁(적격심사 등)은 투찰금액·투찰률로 보여 준다."""
     rows = [b for b in bidders if b["공고번호"] == no]
     if not rows:
         return ["(업체별 점수 정보 없음)"]
-    out = ["| 순위 | 업체 | 기술 | 가격 | 종합 | 비고 |", "|---:|---|---:|---:|---:|---|"]
+    note = lambda b: "" if b.get("비고") in ("", "정상") else b["비고"]   # noqa: E731
+    if is_negotiated(rows):
+        out = ["| 순위 | 업체 | 기술 | 가격 | 종합 | 비고 |", "|---:|---|---:|---:|---:|---|"]
+        for b in rows:
+            out.append(f"| {b.get('순위') or '-'} | {b['업체명']} | {b.get('기술점수') or '-'} | "
+                       f"{_r(b.get('가격점수'))} | {_r(b.get('종합점수'))} | {note(b)} |")
+        return out
+    out = ["| 순위 | 업체 | 투찰금액(억원) | 투찰률 | 비고 |", "|---:|---|---:|---:|---|"]
     for b in rows:
-        note = "" if b.get("비고") in ("", "정상") else b["비고"]
-        out.append(f"| {b.get('순위') or '-'} | {b['업체명']} | {b.get('기술점수') or '-'} | "
-                   f"{_r(b.get('가격점수'))} | {_r(b.get('종합점수'))} | {note} |")
+        amt = to_float(b.get("투찰금액(원)"))
+        rate = to_float(b.get("투찰률(%)"))
+        out.append(f"| {b.get('순위') or '-'} | {b['업체명']} | {f'{amt / 1e8:.3f}' if amt else '-'} | "
+                   f"{f'{rate:.3f}%' if rate else '-'} | {note(b)} |")
     return out
+
+
+def method_of(no: str, bidders: list[dict]) -> str:
+    rows = [b for b in bidders if b["공고번호"] == no]
+    if not rows:
+        return ""
+    return "협상(기술+가격)" if is_negotiated(rows) else "가격 경쟁(적격심사 등)"
 
 
 def _r(v) -> str:
@@ -425,8 +459,10 @@ def report_md(tracking: dict[str, dict], stats: dict, bidders: list[dict] | None
         lines += [f"### 이번에 개찰된 공고 ({len(new_open)}건, 1순위와 협상 중)", ""]
         for r in new_open:
             name = f"[{r['공고명'].strip()}]({r['링크']})" if r.get("링크") else r["공고명"].strip()
+            how = method_of(r["공고번호"], bidders)
             lines += [f"**{name}** · {r['수요기관']} · 예산 {r.get('예산(억원)') or '-'}억원 · "
-                      f"참가 {r.get('참가업체수') or '-'}곳 · 1순위 **{r.get('1순위업체') or '-'}**", ""]
+                      f"참가 {r.get('참가업체수') or '-'}곳 · 1순위 **{r.get('1순위업체') or '-'}**"
+                      + (f" · {how}" if how else ""), ""]
             lines += score_table(r["공고번호"], bidders) + [""]
 
     new_fail = stats.get("신규유찰", [])
@@ -498,8 +534,10 @@ def report_md(tracking: dict[str, dict], stats: dict, bidders: list[dict] | None
               "- 입찰 마감일이 지난 공고만 분석합니다. 마감 전 공고는 추적 목록에만 있고 이 섹션에는 나오지 않습니다.",
               f"- 마감 후 {WAIT_AFTER_CLOSE_DAYS}일부터 조회하고, {GIVE_UP_DAYS}일이 지나도 "
               "결과가 없으면 '확인불가'로 둡니다.",
-              "- 협상계약 점수: 기술+가격=종합. 기술점수가 배점의 85% 미만이면 '협상평가부적격'입니다. "
-              "업체별 점수 전체는 `reports/award_bidders.csv`에 쌓입니다.", ""]
+              "- 협상계약 점수: 기술+가격=종합. 기술점수가 배점의 85% 미만이면 '협상평가부적격'입니다.",
+              "- 가격 경쟁(적격심사 등): 투찰률은 예정가격 대비 투찰금액 비율입니다. '낙찰하한선 미달'은 "
+              "하한율보다 낮게 써서 제외된 업체이고, 1순위는 이후 적격심사를 거쳐 낙찰이 확정됩니다.",
+              "- 업체별 결과 전체는 `reports/award_bidders.csv`에 쌓입니다.", ""]
     return "\n".join(lines)
 
 
