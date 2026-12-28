@@ -26,7 +26,7 @@ concurrency:
 jobs:
   brief:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -53,8 +53,16 @@ jobs:
             echo "::error::저장소 Secret G2B_SERVICE_KEY가 없습니다. Settings > Secrets and variables > Actions 에서 등록하세요."
             exit 1
           fi
-          python skills/g2b-university-bids/scripts/search_bids.py \
-            --days "${{ steps.period.outputs.days }}" --out reports
+          # 나라장터 API가 잠깐 응답하지 않을 때를 대비해 5분 간격으로 최대 3번 시도
+          for i in 1 2 3; do
+            if python skills/g2b-university-bids/scripts/search_bids.py \
+                 --days "${{ steps.period.outputs.days }}" --out reports; then
+              exit 0
+            fi
+            [ "$i" -lt 3 ] && { echo "::warning::나라장터 검색 실패 ($i/3). 5분 뒤 다시 시도합니다."; sleep 300; }
+          done
+          echo "::error::나라장터 검색이 3번 모두 실패했습니다 (API 응답 없음). Actions 탭에서 Run workflow로 다시 실행하세요."
+          exit 1
 
       - name: 낙찰 결과 추적
         # 매일: 추적 목록 갱신 + 마감 지난 공고 낙찰 조회

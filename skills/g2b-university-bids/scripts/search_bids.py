@@ -33,6 +33,9 @@ ENDPOINT = (
     "http://apis.data.go.kr/1230000/ad/BidPublicInfoService/"
     "getBidPblancListInfoServcPPSSrch"
 )
+RETRY_ROUNDS = 4                      # 일시 오류 시 (http, https) 시도 라운드 수
+RETRY_BACKOFF_SEC = (5, 15, 30)       # 라운드 사이 대기
+RETRY_HTTP = {429, 500, 502, 503, 504}   # 재시도할 HTTP 상태
 CHUNK_DAYS = 3          # API는 조회구간이 7일 이상이면 오류 없이 0건을 준다(2026-11-16 확인, 6일까지 정상). 여유를 두고 3일 단위로 호출
 PAGE_SIZE = 100
 MAX_PAGES_PER_CHUNK = 20
@@ -128,9 +131,14 @@ def call_api(key: str, begin: datetime, end: datetime, page: int,
     query = urllib.parse.urlencode(params, safe="")
     last_err = None
     auth_like = False
-    # http가 막힌 네트워크(일부 와이파이·iOS 앱)를 위해 https로도 시도
-    for base in (ENDPOINT, ENDPOINT.replace("http://", "https://", 1)):
-        for attempt in range(2):
+    # http가 막힌 네트워크(일부 와이파이·iOS 앱)를 위해 https로도 시도.
+    # 나라장터 서버가 잠깐 응답하지 않는 일이 잦아(2026-12-28 아침 실행 실패) 라운드마다
+    # 두 주소를 번갈아 시도하고, 라운드 사이에 점점 길게 쉰다.
+    bases = [ENDPOINT, ENDPOINT.replace("http://", "https://", 1)]
+    for rnd in range(RETRY_ROUNDS):
+        if rnd:
+            time.sleep(RETRY_BACKOFF_SEC[min(rnd - 1, len(RETRY_BACKOFF_SEC) - 1)])
+        for base in list(bases):
             req = urllib.request.Request(base + "?" + query,
                                          headers={"User-Agent": "Mozilla/5.0 g2b-university-bids"})
             try:
@@ -148,12 +156,14 @@ def call_api(key: str, begin: datetime, end: datetime, page: int,
                 raise
             except urllib.error.HTTPError as e:
                 body = e.read().decode("utf-8", errors="replace")[:300]
-                auth_like = e.code in (401, 403)
+                auth_like = auth_like or e.code in (401, 403)
                 last_err = f"HTTP {e.code} ({base.split(':')[0]}) 서버 응답: {body or e.reason}"
-                break                       # 4xx는 재시도해도 같으므로 다음 주소로
-            except Exception as e:          # 네트워크 일시 오류 → 재시도
+                if e.code not in RETRY_HTTP:   # 4xx는 재시도해도 같으므로 이 주소는 그만
+                    bases.remove(base)
+            except Exception as e:          # 시간 초과·연결 끊김 등 일시 오류 → 다음 라운드에 재시도
                 last_err = f"{type(e).__name__}: {e}"
-                time.sleep(2 * (attempt + 1))
+        if not bases:
+            break
     hint = ""
     if auth_like:
         hint = ("\n→ 인증키를 확인하세요: 공백·따옴표 없이 Decoding 키를 넣었는지, "

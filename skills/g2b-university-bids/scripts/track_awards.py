@@ -52,6 +52,7 @@ WAIT_AFTER_CLOSE_DAYS = 3     # 마감 후 이 기간은 개찰·평가 중이�
 GIVE_UP_DAYS = 120            # 마감 후 이 기간이 지나도 결과가 없으면 '확인불가'
 MAX_CALLS = 400               # 1회 실행당 API 호출 상한 (일일 트래픽 보호, 공고당 최대 3회)
 OPEN_STATES = ("대기", "결과대기", "개찰완료")   # 아직 결과를 더 조회해야 하는 상태
+RETRY_WAIT_SEC = (3, 8, 20)   # 일시 오류 재시도 대기 (최대 4회 시도)
 TIME_BUDGET_SEC = 8 * 60      # 1회 실행당 조회 시간 상한 (워크플로 시간 초과 방지)
 
 FIELDS = ["공고번호", "공고명", "수요기관", "등급", "구분", "예산(억원)", "마감일시",
@@ -146,17 +147,19 @@ def call_api(key: str, bid_no: str, with_dates: bool, op: str = OP_AWARD,
     url = BASE + op + "?" + urllib.parse.urlencode(params, safe="")
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 g2b-university-bids"})
     raw = None
-    for attempt in range(3):
+    tries = len(RETRY_WAIT_SEC) + 1
+    for attempt in range(tries):
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with urllib.request.urlopen(req, timeout=30) as r:
                 raw = r.read().decode("utf-8", errors="replace")
             break
         except urllib.error.HTTPError as e:
-            raise _http_error(e)
+            if e.code not in (429, 500, 502, 503, 504) or attempt == tries - 1:
+                raise _http_error(e)
         except Exception as e:        # 시간 초과·연결 끊김 등 일시 오류 → 재시도
-            if attempt == 2:
+            if attempt == tries - 1:
                 raise RuntimeError(f"낙찰정보 API 일시 오류({type(e).__name__}): {e}")
-            time.sleep(3 * (attempt + 1))
+        time.sleep(RETRY_WAIT_SEC[attempt])
     return _parse(raw)
 
 
