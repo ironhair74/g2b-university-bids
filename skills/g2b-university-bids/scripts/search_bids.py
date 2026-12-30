@@ -41,7 +41,9 @@ PAGE_SIZE = 100
 MAX_PAGES_PER_CHUNK = 20
 UNIT_PRICE_PER_MM = 35_000_000   # 1MM 평균단가 (기본값, --unit-price로 변경)
 # 수요기관명 검색어: '대학'이 이름에 없는 과학기술원(KAIST·UNIST·DGIST·GIST)도 포함
-INSTITUTION_TERMS = ["대학", "과학기술원"]
+# 공항 공사: 대학 외에 함께 보는 발주처 (2026-12-30 추가). 가덕도신공항건설공단은 부분일치로
+AIRPORT_TERMS = ["인천국제공항공사", "한국공항공사", "가덕도신공항"]
+INSTITUTION_TERMS = ["대학", "과학기술원"] + AIRPORT_TERMS
 
 # ---- 적합도 사전 (references/scoring.md 와 동일하게 유지) -------------------
 # 매칭은 공고명에서 띄어쓰기를 지운 뒤 한다 ("방안 수립" = "방안수립").
@@ -57,7 +59,8 @@ HIGH_REGEX = {
 }
 MID = ["연구", "학술", "기획", "분석", "진단", "개선방안", "정보화", "플랫폼", "데이터",
        "스마트캠퍼스", "AX", "AI", "DX", "인공지능", "디지털전환", "혁신", "글로컬",
-       "RISE", "라이즈", "앵커", "조사", "만족도", "실태조사", "방안", "사용현황", "공간분석"]
+       "RISE", "라이즈", "앵커", "조사", "만족도", "실태조사", "방안", "사용현황", "공간분석",
+       "CX", "고객경험"]
 # 시스템 구축(SI)형: 핵심 키워드가 없을 때만 감점
 SI = ["시스템구축", "구축용역", "고도화", "솔루션", "개발용역", "구축사업"]
 # 이 둘은 핵심 키워드가 있어도 감점한다 ('성과관리 시스템 구축'이 A로 오르는 것을 막음).
@@ -98,7 +101,7 @@ AX_TYPES = [   # 위에서부터 먼저 맞는 유형 하나로 분류
     ("인프라·데이터", ["데이터", "인프라", "네트워크", "디지털트윈"]),
     ("행정·업무 시스템", ["행정", "업무", "포털", "그룹웨어", "시스템"]),
 ]
-SHORT_EN = {"ISP", "ISMP", "BPR", "AX", "AI", "DX", "RISE", "LLM", "LXP", "LMS", "AID"}
+SHORT_EN = {"ISP", "ISMP", "BPR", "AX", "AI", "DX", "RISE", "LLM", "LXP", "LMS", "AID", "CX"}
 HEALTH_HINT = ["병원", "의료원", "보건"]
 # '과학기술원' 검색에 함께 잡히지만 대학이 아닌 기관
 NON_UNIV = ["한국해양과학기술원", "대학경기대회"]   # 대학경기대회 조직위(재단법인)
@@ -250,7 +253,8 @@ def score(item: dict) -> tuple[int, list[str], str]:
         elif budget >= 100_000_000:
             s += 1
     names = f"{item.get('dminsttNm','')} {item.get('ntceInsttNm','')}"
-    track = "의료(대학병원)" if any(h in names for h in HEALTH_HINT) else (
+    track = "공항" if any(t in names for t in AIRPORT_TERMS) else \
+        "의료(대학병원)" if any(h in names for h in HEALTH_HINT) else (
         "국립대" if ("국립" in names or "서울대" in names or "과학기술원" in names) else "대학")
     return s, (hits_h + hits_m + [f"SI:{x}" for x in hits_si]
                + [f"제외:{x}" for x in hits_x]), track
@@ -376,11 +380,13 @@ def write_md(rows: list[dict], path: Path, days: int, raw_n: int) -> None:
     a = [r for r in rows if r["등급"] == "A"]
     b = [r for r in rows if r["등급"] == "B"]
     lines = [
-        f"# 나라장터 대학 발주 용역 브리프 ({kst_now():%Y-%m-%d})",
+        f"# 나라장터 대학·공항 발주 용역 브리프 ({kst_now():%Y-%m-%d})",
         "",
         f"- 조회기간: 최근 {days}일 (공고게시일 기준)",
-        f"- API 원본 {raw_n}건 → 대학 발주·중복제거·필터 후 **{len(rows)}건** "
+        f"- API 원본 {raw_n}건 → 대학·공항 발주·중복제거·필터 후 **{len(rows)}건** "
         f"(A {len(a)} / B {len(b)} / C {len(rows)-len(a)-len(b)})",
+        f"- 발주처: 대학 {sum(r['구분'] != '공항' for r in rows)}건 · "
+        f"공항 공사 {sum(r['구분'] == '공항' for r in rows)}건 (인천국제공항공사·한국공항공사·가덕도신공항건설공단)",
         "",
         "## A등급 — 바로 검토할 공고",
         "",
@@ -430,7 +436,7 @@ def write_md(rows: list[dict], path: Path, days: int, raw_n: int) -> None:
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="나라장터 대학 발주 용역 공고 검색")
+    p = argparse.ArgumentParser(description="나라장터 대학·공항 공사 발주 용역 공고 검색")
     p.add_argument("--days", type=int, default=14, help="최근 N일 (기본 14)")
     p.add_argument("--keyword", help="공고명 추가 키워드 (예: 발전계획)")
     p.add_argument("--min-budget", type=int, default=0, help="최소 예산(원)")

@@ -96,7 +96,7 @@ def subject_of(md_text: str, md: Path) -> str:
     m = re.search(r"\(A (\d+) / B (\d+) / C \d+\)", md_text)
     ax = re.search(r"AX·DX 관련 공고 \((\d+)건", md_text)
     a, b = (m.group(1), m.group(2)) if m else ("?", "?")
-    return f"[나라장터 대학 브리프] {d} · A {a}건 · B {b}건 · AX·DX {ax.group(1) if ax else 0}건"
+    return f"[나라장터 대학·공항 브리프] {d} · A {a}건 · B {b}건 · AX·DX {ax.group(1) if ax else 0}건"
 
 
 def build(md: Path, csv: Path | None, sender: str, to: list[str]) -> EmailMessage:
